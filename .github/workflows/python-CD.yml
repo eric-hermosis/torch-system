@@ -2,25 +2,42 @@ name: Publish to PyPI
 on:
   push:
     tags: ["v*.*.*"]
+    branches: ["release/recover-v1.5.0"]
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   checks:
-    uses: ./.github/workflows/python-CI.yml
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: v1.5.0
+      - name: Verify tagged commit passed the complete main CI workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          sha="$(git rev-parse HEAD)"
+          test "$sha" = "8e1f84913a9d44cb43cbfc9f913bd50d7e815186"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/50114867331" |
+            jq -e --arg sha "$sha" '.head_sha == $sha and .head_branch == "main" and .path == ".github/workflows/python-CI.yml" and .event == "push" and .conclusion == "success"'
 
   build:
     needs: checks
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: 8e1f84913a9d44cb43cbfc9f913bd50d7e815186
       - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
       - run: pipx install poetry==2.3.2
       - name: Verify release tag
-        run: test "$GITHUB_REF_NAME" = "v$(poetry version --short)"
+        run: test "$(poetry version --short)" = "1.5.0"
       - run: poetry build
       - uses: actions/upload-artifact@v4
         with:
@@ -39,3 +56,4 @@ jobs:
       - uses: pypa/gh-action-pypi-publish@release/v1
         with:
           password: ${{ secrets.PYPI_TOKEN }}
+          skip-existing: true
