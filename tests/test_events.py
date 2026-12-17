@@ -1,13 +1,17 @@
-from pytest import raises
 from unittest.mock import Mock
-from torchsystem.domain import Event
-from torchsystem.domain import Events
 
-class ClsEvent(Event):...
+from pytest import raises
+
+from torchsystem.domain import Event, Events
+
+
+class ClsEvent(Event): ...
+
 
 class ObjEvent(Event):
     def __init__(self):
         self.value = 0
+
 
 def test_events_with_exc():
     events = Events()
@@ -22,6 +26,7 @@ def test_events_with_exc():
     events.commit()
     mock_handler.assert_called_once()
 
+
 def test_events():
     events = Events()
     events.enqueue(ClsEvent)
@@ -31,6 +36,7 @@ def test_events():
     events.commit()
 
     mock_handler.assert_called_once()
+
 
 def test_events_with_obj():
     events = Events()
@@ -45,7 +51,8 @@ def test_events_with_obj():
     assert isinstance(called_args[0], ObjEvent), "Expected an ObjEvent instance"
 
     events.enqueue(ClsEvent)
-    events.commit() # No handler for ClsEvent DO NOTHING.
+    events.commit()  # No handler for ClsEvent DO NOTHING.
+
 
 def test_enqueued():
     events = Events()
@@ -63,6 +70,7 @@ def test_enqueued():
 
     assert len(events.queue) == 0
     assert mock.call_count == 3
+
 
 def test_multiple_handlers():
     events = Events()

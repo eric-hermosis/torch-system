@@ -1,14 +1,41 @@
-name: CD
+name: Publish to PyPI
 on:
   push:
-    tags:
-      - "v*.*.*"
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
 jobs:
+  checks:
+    uses: ./.github/workflows/python-CI.yml
+
   build:
+    needs: checks
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v3
-      - name: Build and publish to pypi
-        uses: JRubics/poetry-publish@v2.0
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
-          pypi_token: ${{ secrets.PYPI_TOKEN }}
+          python-version: "3.14"
+      - run: pipx install poetry==2.3.2
+      - name: Verify release tag
+        run: test "$GITHUB_REF_NAME" = "v$(poetry version --short)"
+      - run: poetry build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: distributions
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: distributions
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          password: ${{ secrets.PYPI_TOKEN }}

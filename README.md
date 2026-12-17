@@ -28,13 +28,27 @@ With all this in mind, the need for a well-defined framework that defines aggreg
 
 ## Installation
 
-To install the framework, you can use pip:
+TorchSystem requires Python 3.12 or later and PyTorch. [Install PyTorch](https://pytorch.org/get-started/locally/) for your hardware first. TorchSystem leaves that choice to you.
 
 ```bash
-pip install torchsystem
+python -m pip install torchsystem
 ```
 
-The framework is written in pure python and doesn't require any infrastructure. 
+### Local development
+
+From the repository root, use Poetry 2.3.2 to reproduce the CI checks. If you need a specific PyTorch build, use its installation command with `poetry run` in the third step.
+
+```bash
+poetry check --lock --strict
+poetry install --only tests
+poetry run python -m pip install torch
+poetry run ruff check
+poetry run ruff format --check
+poetry run mypy torchsystem
+poetry run coverage run -m pytest
+poetry run coverage report
+poetry build
+```
 
 ## Getting Started
 

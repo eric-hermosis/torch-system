@@ -3,7 +3,7 @@
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 # You can obtain a copy of the License at:
-# 
+#
 #     http://www.apache.org/licenses/LICENSE-2.0
 #
 # This software is distributed "AS IS," without warranties or conditions.
@@ -12,12 +12,13 @@
 # For inquiries, visit: eric-m-cardozo.github.io/TorchSystem/
 
 
-from typing import Any
 from collections.abc import Callable
+from typing import Any
 
-from torchsystem.depends import inject, Provider
 from torchsystem.depends import Depends as Depends
-        
+from torchsystem.depends import Provider, inject
+
+
 class Subscriber:
     """
     A SUBSCRIBER is a component that listens for messages published processes them accordingly.
@@ -37,7 +38,7 @@ class Subscriber:
             to process it.
 
     Example:
-        ```python	
+        ```python
         from torchsystem import Depends
         from torchsystem.services import Subscriber
         from torchsystem.services import Publisher
@@ -56,7 +57,7 @@ class Subscriber:
         def on_accuracy_to_high(metric):
             if metric > 0.99:
                 raise StopIteration
-            
+
         publisher = Publisher()
         publisher.register(subscriber)
 
@@ -67,11 +68,12 @@ class Subscriber:
         try:
             publisher.publish(1.0, 'accuracy')
         except StopIteration:
-            print("Early stopping") 
+            print("Early stopping")
         ```
     """
+
     def __init__(
-        self, 
+        self,
         name: str | None = None,
         *,
         provider: Provider | None = None,
@@ -79,7 +81,7 @@ class Subscriber:
         self.name = name
         self.provider = provider or Provider()
         self.handlers = dict[str, list[Callable[..., None]]]()
-    
+
     @property
     def dependency_overrides(self) -> dict:
         """
@@ -90,39 +92,39 @@ class Subscriber:
             dict: A dictionary of the dependency map.
 
         Example:
-            ```python	
+            ```python
             subscriber = Subscriber()
             ...
 
             subscriber.dependency_overrides[db] = lambda: []
-            ```	
+            ```
         """
         return self.provider.dependency_overrides
-    
+
     def override(self, dependency: Callable, implementation: Callable):
         """
-        Overrides a dependency with an implementation. 
+        Overrides a dependency with an implementation.
 
         Args:
             dependency (Callable): The dependency function to override.
             implementation (Callable): The implementation of the function.
         """
         self.dependency_overrides[dependency] = implementation
-    
-    def register(self, topic: str, wrapped: Callable[..., None]) -> None:       
+
+    def register(self, topic: str, wrapped: Callable[..., None]) -> None:
         """
         Registers a handler function with a given topic.
 
         Args:
             topic (str): The topic to register the handler function to.
             wrapped (Callable[..., None]): The handler function to register.
-        """ 
+        """
         injected = inject(self.provider)(wrapped)
         self.handlers.setdefault(topic, []).append(injected)
-    
+
     def subscribe(self, *topics: str) -> Callable[..., None]:
         """
-        Decorator for registering a handler function to one or more topics. 
+        Decorator for registering a handler function to one or more topics.
 
         Args:
 
@@ -132,7 +134,7 @@ class Subscriber:
             Callable[..., None]: The decorated handler function.
 
         Example:
-            ```python	
+            ```python
             subscriber = Subscriber()
 
             @subscriber.subscribe('loss', 'accuracy')
@@ -140,10 +142,12 @@ class Subscriber:
                 ...
             ```
         """
+
         def handler(wrapped: Callable[..., None]):
             for topic in topics:
                 self.register(topic, wrapped)
             return wrapped
+
         return handler
 
     def receive(self, message: Any, topic: str):
@@ -157,7 +161,7 @@ class Subscriber:
             topic (str): The topic to process the message from.
 
         Example:
-            ```python	
+            ```python
             subscriber = Subscriber()
 
             @subscriber.subscribe('metrics')
@@ -174,29 +178,30 @@ class Subscriber:
                 print(f"Accuracy: {accuracy['value']}")
 
             subscriber.receive([
-                {'name': 'loss', 'value': 0.1}, 
-                {'name': 'accuracy', 'value': 0.9}], 
+                {'name': 'loss', 'value': 0.1},
+                {'name': 'accuracy', 'value': 0.9}],
             topic='metrics')
 
             # Output:
             # Loss: 0.1
             # Accuracy: 0.9
-            ```        
+            ```
         """
         for handler in self.handlers.get(topic, []):
             handler(message)
+
 
 class Publisher:
     """
     A PUBLISHER is a component that sends messages to one or more SUBSCRIBERS. Unlike a PRODUCER
     It's the PUBLISHER's responsibility to route the messages to the corresponding SUBSCRIBERS.
-    
+
     Methods:
         register: Registers one or more SUBSCRIBERS to the PUBLISHER.
         publish: Publishes a message to one or more SUBSCRIBERS based on the topic.
 
-    Example:    
-        ```python	
+    Example:
+        ```python
         from torchsystem.services import Subscriber
 
         subscriber = Subscriber()
@@ -210,6 +215,7 @@ class Publisher:
         publisher.publish(0.1, 'loss')
         ```
     """
+
     def __init__(self) -> None:
         self.subscribers = list[Subscriber]()
 

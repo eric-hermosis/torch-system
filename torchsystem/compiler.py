@@ -3,7 +3,7 @@
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 # You can obtain a copy of the License at:
-# 
+#
 #     http://www.apache.org/licenses/LICENSE-2.0
 #
 # This software is distributed "AS IS," without warranties or conditions.
@@ -12,24 +12,25 @@
 # For inquiries, visit: eric-m-cardozo.github.io/TorchSystem/
 
 
-from typing import Any
 from collections.abc import Callable
+from typing import Any
 
 from torch import compile as compile
+
 from torchsystem.depends import Depends as Depends
-from torchsystem.depends import inject
-from torchsystem.depends import Provider
+from torchsystem.depends import Provider, inject
+
 
 class Compiler[T]:
     """
     Sometimes AGGREGATES may require complex initialization and be built from multiple sources, like database
     queries, API calls, or other external resources are required to build it. Each one with it's own lifecycle
     that may require some initialization method or cleanup after they are no longer needed.
-     
+
     In the context of neural networks, AGGREGATES not only should be built but also compiled. Compilation
     is the process of converting a high-level neural network model into a low-level representation that can
-    be executed on a specific hardware platform, and can be seen as an integral part of the process of building 
-    the AGGREGATE. This process get even more complex when performing distributed training. 
+    be executed on a specific hardware platform, and can be seen as an integral part of the process of building
+    the AGGREGATE. This process get even more complex when performing distributed training.
 
     A `Compiler` is a class that compiles a pipeline of functions to be executed in sequence in order
     to build an a low-level representation of the AGGREGATE. Since some compilation steps sometimes
@@ -51,7 +52,7 @@ class Compiler[T]:
             in the pipeline.
 
     Example:
-        ```python	
+        ```python
         from logging import getLogger
         from torch import cuda
         from torch.nn import Module
@@ -98,6 +99,7 @@ class Compiler[T]:
         assert classifier.epoch == 10
         ```
     """
+
     def __init__(
         self,
         *,
@@ -111,7 +113,7 @@ class Compiler[T]:
         """
         self.steps = list[Callable]()
         self.provider = provider or Provider()
-    
+
     @property
     def dependency_overrides(self) -> dict:
         """
@@ -122,8 +124,8 @@ class Compiler[T]:
         Returns:
             dict: The dependency map.
 
-        Example:        
-            ```python	
+        Example:
+            ```python
             def device():...
             ...
 
@@ -131,18 +133,16 @@ class Compiler[T]:
             ```
         """
         return self.provider.dependency_overrides
-    
-    
+
     def override(self, dependency: Callable, implementation: Callable):
         """
-        Overrides a dependency with an implementation. 
+        Overrides a dependency with an implementation.
 
         Args:
             dependency (Callable): The dependency function to override.
             implementation (Callable): The implementation of the function.
         """
         self.dependency_overrides[dependency] = implementation
-    
 
     def step(self, callable: Callable) -> Any:
         """
@@ -158,12 +158,12 @@ class Compiler[T]:
         injected = inject(self.provider)(callable)
         self.steps.append(injected)
         return injected
-    
+
     def compile(self, *args, **kwargs) -> T | Any | None:
         """
         Execute the pipeline of functions in sequence. The output of each function is passed as input
         to the next function. The compiled AGGREGATE should be returned by the last function in the pipeline.
-        
+
         Returns:
             T: The compiled AGGREGATE.
         """

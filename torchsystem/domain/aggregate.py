@@ -10,18 +10,19 @@
 # distributed under the License is distributed on an "AS IS" BASIS,
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
-# limitations under the License. 
+# limitations under the License.
 #
-# 
+#
 # For inquiries, visit the documentation at eric-m-cardozo.github.io/TorchSystem/
 
 
 from abc import ABC
-from typing import Any
-from typing import Literal
-from torch.nn import Module 
+from typing import Any, Literal
 
-type Phase = Literal['train', 'evaluation'] | str
+from torch.nn import Module
+
+type Phase = Literal["train", "evaluation"] | str
+
 
 class Aggregate(Module, ABC):
     """
@@ -50,7 +51,7 @@ class Aggregate(Module, ABC):
             A hook that is called when the epoch changes. Implement this method to add custom behavior.
 
     Example:
-        ```python	
+        ```python
         from torch import Tensor
         from torch.nn import Module
         from torch.optim import Optimizer
@@ -77,7 +78,7 @@ class Aggregate(Module, ABC):
 
             def forward(self, input: Tensor) -> Tensor:
                 return self.model(input)
-            
+
             def loss(self, output: Tensor, target: Tensor) -> Tensor:
                 return self.criterion(output, target)
 
@@ -89,37 +90,36 @@ class Aggregate(Module, ABC):
                 self.optimizer.step()
                 return output, loss
 
-            def evaluate(self, input: Tensor, target: Tensor) -> tuple[Tensor, Tensor]: 
+            def evaluate(self, input: Tensor, target: Tensor) -> tuple[Tensor, Tensor]:
                 output = self(input)
                 loss = self.loss(output, target)
                 return output, loss
         ```
     """
-    
+
     def __init__(self):
         super().__init__()
         self.__id = None
-
 
     @property
     def id(self) -> Any:
         """
         The identity of the AGGREGATE ROOT.
 
-        In Domain-Driven Design, the AGGREGATE ROOT is the single entry point 
-        to a cluster of domain objects, and its identity uniquely distinguishes 
+        In Domain-Driven Design, the AGGREGATE ROOT is the single entry point
+        to a cluster of domain objects, and its identity uniquely distinguishes
         the AGGREGATE within its boundary. This property returns that identity.
 
         Key points:
             - Immutable once assigned to preserve AGGREGATE consistency and invariants.
-            - Accessing the ID before initialization raises an error to prevent 
+            - Accessing the ID before initialization raises an error to prevent
             unsafe operations on an uninitialized AGGREGATE ROOT.
-            - Ensures that all domain operations relying on identity are deterministic 
+            - Ensures that all domain operations relying on identity are deterministic
             and safe.
 
         Raises:
             ValueError: If the AGGREGATE ROOT's ID has not been initialized.
-        
+
         Returns:
             Any: The unique identifier of the AGGREGATE ROOT within its boundary.
         """
@@ -127,14 +127,13 @@ class Aggregate(Module, ABC):
             raise ValueError("Aggregate ID is not initialized")
         return self.__id
 
-
     def initialize(self, id: Any):
         """
         Initializes the identity of the AGGREGATE ROOT.
 
-        This method allows deferred assignment of identity when the creation of 
-        the AGGREGATE depends on external factors (e.g., database-generated IDs, 
-        hashes of components). Once set, the ID is immutable to uphold the AGGREGATE's 
+        This method allows deferred assignment of identity when the creation of
+        the AGGREGATE depends on external factors (e.g., database-generated IDs,
+        hashes of components). Once set, the ID is immutable to uphold the AGGREGATE's
         invariants and consistency rules.
 
         Args:
@@ -147,32 +146,30 @@ class Aggregate(Module, ABC):
             raise ValueError("Aggregate ID already initialized")
         self.__id = id
 
-
     def is_initialized(self) -> bool:
         """
         Checks whether the AGGREGATE ROOT has an assigned identity.
 
-        Some domain operations require that the AGGREGATE ROOT has a valid identity 
-        before executing (e.g., persisting the aggregate, emitting domain events). 
+        Some domain operations require that the AGGREGATE ROOT has a valid identity
+        before executing (e.g., persisting the aggregate, emitting domain events).
         This method allows the domain logic to verify readiness safely.
 
         Returns:
             bool: True if the AGGREGATE ROOT has an initialized identity, False otherwise.
 
         Warning:
-            If the `id` property is overridden in a subclass (e.g., computed dynamically 
-            instead of stored in `self.__id`), this method may return False even if the 
+            If the `id` property is overridden in a subclass (e.g., computed dynamically
+            instead of stored in `self.__id`), this method may return False even if the
             aggregate has a valid identity.
         """
         return self.__id is not None
 
-
     @property
-    def phase(self) -> Literal['train', 'evaluation']:
+    def phase(self) -> Literal["train", "evaluation"]:
         """
         The phase of the AGGREGATE. The phase is a property of neural networks that not only describes
-        the current state of the network, but also determines how the network should behave. 
-        
+        the current state of the network, but also determines how the network should behave.
+
         During the training phase, the network stores the gradients of the weights and biases, and uses them
         to update the weights and biases. During the evaluation phase, the network does not store the gradients
         of the weights and biases, and does not update the weights and biases.
@@ -180,21 +177,21 @@ class Aggregate(Module, ABC):
         Returns:
             Literal['train', 'evaluation']: The current phase of the AGGREGATE.
         """
-        return 'train' if self.training else 'evaluation'
-    
+        return "train" if self.training else "evaluation"
+
     @phase.setter
     def phase(self, value: Phase):
         """
         Set the phase of the AGGREGATE. When the phase changes, the onphase hook method is called.
         The phase will be set to 'train' if the value is 'train', otherwise it will be set to 'evaluation'.
-        
+
         Changing the phase of the AGGREGATE will set all the modules in the AGGREGATE to the training or
         evaluation mode respectively.
 
         Args:
             value (str): The phase of the AGGREGATE. It can be either 'train' or 'evaluation'.
         """
-        self.train() if value == 'train' else self.eval()
+        self.train() if value == "train" else self.eval()
         self.onphase()
 
     def onphase(self):
@@ -208,8 +205,8 @@ class Aggregate(Module, ABC):
         """
 
     def __setattr__(self, name, value):
-        if name == 'epoch' and hasattr(self, 'epoch'):
+        if name == "epoch" and hasattr(self, "epoch"):
             super().__setattr__(name, value)
             self.onepoch()
-        else:        
+        else:
             super().__setattr__(name, value)

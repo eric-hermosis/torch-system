@@ -1,18 +1,18 @@
-[tool.poetry]
+[project]
 name = "torchsystem"
 version = "1.4.9"
 description = "A framework for creating message-driven machine learning systems with PyTorch"
-authors = ["Eric M. Cardozo (Eric Hermosis) <eric.m.cardozo@gmail.com>"] 
+authors = [{name = "Eric M. Cardozo (Eric Hermosis)", email = "eric.m.cardozo@gmail.com"}]
 license = "Apache-2.0"
 readme = "README.md"
 
-[tool.poetry.dependencies]
-python = "^3.12"
-
+requires-python = ">=3.12,<4"
 
 [tool.poetry.group.tests.dependencies]
 pytest = "^8.3.4"
 mypy = "^1.14.1"
+ruff = "^0.17.7"
+coverage = "^7.18.0"
 
 
 [tool.poetry.group.docs.dependencies]
@@ -22,5 +22,21 @@ mkdocs-material = "^9.5.50"
 pygments = "^2.19.1"
 
 [build-system]
-requires = ["poetry-core"]
+requires = ["poetry-core>=2.2,<3"]
 build-backend = "poetry.core.masonry.api"
+
+[tool.ruff]
+line-length = 100
+src = ["."]
+include = ["torchsystem/**/*.py", "tests/**/*.py"]
+
+[tool.coverage.run]
+source = ["torchsystem"]
+branch = true
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
+
+[tool.coverage.report]
+fail_under = 90
+precision = 2

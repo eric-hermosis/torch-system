@@ -1,35 +1,43 @@
-from typing import Sequence 
+from typing import Sequence
+
 from torchsystem import Depends
-from torchsystem.services import event
-from torchsystem.services import Consumer
-from torchsystem.services import Producer
+from torchsystem.services import Consumer, Producer, event
+
 
 @event
 class ModelTrained:
     metrics: Sequence
 
+
 @event
 class ModelEvaluated:
     metrics: Sequence
+
 
 @event
 class ModelDeployed:
     pass
 
-consumer = Consumer() 
+
+consumer = Consumer()
+
 
 def getdb():
     pass
 
+
 @consumer.handler
-def on_model_iterated(event: ModelTrained | ModelEvaluated, db = Depends(getdb)): 
+def on_model_iterated(event: ModelTrained | ModelEvaluated, db=Depends(getdb)):
     db.append(event.metrics)
 
+
 @consumer.handler
-def on_model_deployed(event: ModelDeployed, db = Depends(getdb)):
+def on_model_deployed(event: ModelDeployed, db=Depends(getdb)):
     db.clear()
 
+
 db = []
+
 
 def test_consumer():
     db.clear()

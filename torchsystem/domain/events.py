@@ -3,25 +3,23 @@
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
-#s
+# s
 #     http://www.apache.org/licenses/LICENSE-2.0
 #
 # Unless required by applicable law or agreed to in writing, software
 # distributed under the License is distributed on an "AS IS" BASIS,
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
-# limitations under the License. 
+# limitations under the License.
 #
-# 
+#
 # For inquiries, visit the documentation at eric-m-cardozo.github.io/TorchSystem/
 
-from typing import Optional
-from typing import overload
-from typing import Sequence
-from typing import Iterable
-from inspect import signature
 from collections import deque
 from collections.abc import Callable
+from inspect import signature
+from typing import Iterable, Optional, Sequence, overload
+
 
 class Event:
     """
@@ -31,8 +29,10 @@ class Event:
     optionally subclassed to write self-documented code when creating custom events.
     """
 
+
 type EVENT = Event | type[Event] | Exception | type[Exception]
 type HANDLERS = Callable | Sequence[Callable]
+
 
 class Events:
     """
@@ -91,6 +91,7 @@ class Events:
         #StopIteration exception was raised. Usefull for early stopping in training loops.
         ```
     """
+
     def __init__(self):
         self.queue = deque[Event | Exception | type[Event] | type[Exception]]()
         self.handlers = dict[type, Callable | Sequence[Callable]]()
@@ -140,26 +141,30 @@ class Events:
 
     def handle(self, event: Event | Exception | type[Event] | type[Exception]) -> None:
         """
-        Handles a DOMAIN EVENT by dispatching it to the appropriate handler or group of handlers. If no handler 
+        Handles a DOMAIN EVENT by dispatching it to the appropriate handler or group of handlers. If no handler
         is found for the event, the event is ignored, except if the event is an exception. If the event is an
         exception, it is raised by default if no handler is found for it's type.
 
         Both classes and instances of DOMAIN EVENTS are supported. The method also will look at the
         signature of the handler to determine if the event should be passed as an argument to the handler
         or if the handler should be called without arguments.
-        
+
         Args:
             event (Event): The DOMAIN EVENT or exception to be handled.
 
         Raises:
             event: If no handler is found for the event and the event is an exception.
         """
-        handlers = self.handlers.get(event) if isinstance(event, type) else self.handlers.get(type(event)) 
+        handlers = (
+            self.handlers.get(event) if isinstance(event, type) else self.handlers.get(type(event))
+        )
         if handlers:
             for handler in handlers if isinstance(handlers, Iterable) else [handlers]:
                 handler() if len(signature(handler).parameters) == 0 else handler(event)
-        
-        elif isinstance(event, Exception) or isinstance(event, type) and issubclass(event, Exception):
+
+        elif (
+            isinstance(event, Exception) or isinstance(event, type) and issubclass(event, Exception)
+        ):
             raise event
 
     def commit(self) -> None:

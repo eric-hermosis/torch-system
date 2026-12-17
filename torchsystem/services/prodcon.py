@@ -3,7 +3,7 @@
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 # You can obtain a copy of the License at:
-# 
+#
 #     http://www.apache.org/licenses/LICENSE-2.0
 #
 # This software is distributed "AS IS," without warranties or conditions.
@@ -12,17 +12,16 @@
 # For inquiries, visit: eric-m-cardozo.github.io/TorchSystem/
 
 
-from re import sub
-from typing import Callable
-from typing import Any
-from typing import Union 
-from inspect import signature
 from dataclasses import dataclass
+from inspect import signature
+from re import sub
+from typing import Any, Callable, Union
 
-from torchsystem.depends import inject, Provider
 from torchsystem.depends import Depends as Depends
+from torchsystem.depends import Provider, inject
 
-class Consumer:    
+
+class Consumer:
     """
     A CONSUMER is a component that listens for and reacts to ocurrences in a BOUNDED CONTEXT. Occurrences
     can be modeled as events and should contain all the information needed to describe what happened in
@@ -46,9 +45,9 @@ class Consumer:
 
         consume:
             Consumes a message by invoking its registered handler functions.
-            
+
     Example:
-        ```python	
+        ```python
         from torchsystem.services import Consumer, event
         from torchsystem.services import Publisher
 
@@ -74,12 +73,13 @@ class Consumer:
         consumer.consume(ModelEvaluated(model, [{'name': 'loss', 'value': 0.1}, {'name': 'accuracy', 'value': 0.9}]))
         ```
     """
+
     def __init__(
-        self, 
+        self,
         name: str | None = None,
         *,
         provider: Provider | None = None,
-        generator: Callable[[str], str] = lambda name: sub(r'(?<!^)(?=[A-Z])', '-', name).lower()
+        generator: Callable[[str], str] = lambda name: sub(r"(?<!^)(?=[A-Z])", "-", name).lower(),
     ):
         self.name = name
         self.handlers = dict[str, list[Callable[[Any], None]]]()
@@ -90,17 +90,17 @@ class Consumer:
     @property
     def dependency_overrides(self) -> dict:
         """
-        Returns the dependency overrides for the consumer. This is useful for late binding, 
+        Returns the dependency overrides for the consumer. This is useful for late binding,
         testing and changing the behavior of the consumer in runtime.
 
         Returns:
             dict: A dictionary of the dependency map.
         """
         return self.provider.dependency_overrides
-    
+
     def override(self, dependency: Callable, implementation: Callable):
         """
-        Overrides a dependency with an implementation. 
+        Overrides a dependency with an implementation.
 
         Args:
             dependency (Callable): The dependency function to override.
@@ -123,23 +123,28 @@ class Consumer:
         Returns:
             Callable[..., None]: The injected handler function at the end of the recursion.
         """
-        if hasattr(annotation, '__origin__'):
-            origin = getattr(annotation, '__origin__')
+        if hasattr(annotation, "__origin__"):
+            origin = getattr(annotation, "__origin__")
             if isinstance(origin, type(Union)):
-                for arg in getattr(annotation, '__args__'):
-                    self.register(arg if not hasattr(arg, '__origin__') else getattr(arg, '__origin__'), handler)
+                for arg in getattr(annotation, "__args__"):
+                    self.register(
+                        arg if not hasattr(arg, "__origin__") else getattr(arg, "__origin__"),
+                        handler,
+                    )
             else:
                 self.register(origin, handler)
 
-        elif hasattr(annotation, '__args__'):
-            for arg in getattr(annotation, '__args__'):
-                self.register(arg if not hasattr(arg, '__origin__') else getattr(arg, '__origin__'), handler)
+        elif hasattr(annotation, "__args__"):
+            for arg in getattr(annotation, "__args__"):
+                self.register(
+                    arg if not hasattr(arg, "__origin__") else getattr(arg, "__origin__"), handler
+                )
         else:
             key = self.generator(annotation.__name__)
-            self.types[key] = annotation    
+            self.types[key] = annotation
             injected = inject(self.provider)(handler)
             self.handlers.setdefault(key, []).append(injected)
-            return injected    
+            return injected
         return handler
 
     def handler(self, wrapped: Callable[..., None]) -> Callable[..., None]:
@@ -149,7 +154,7 @@ class Consumer:
         the consumer.
 
         Each message type can have multiple handlers registered to it and each handler can be registered to multiple
-        message at the same time using unions. 
+        message at the same time using unions.
 
         Args:
             wrapped (Callable[..., None]): The function to be registered as a handler.
@@ -174,6 +179,7 @@ class Consumer:
         for handler in self.handlers.get(key, []):
             handler(message)
 
+
 class Producer:
     """
     A producer is responsible for
@@ -183,9 +189,9 @@ class Producer:
     Methods:
         register: Registers a consumer to the producer.
         dispatch: Dispatches an event to all registered consumers.
-    
+
     Example:
-        ```python	
+        ```python
         from torchsystem.services import Consumer
         from torchsystem.services import Producer, event
 
@@ -202,11 +208,12 @@ class Producer:
 
         producer = Producer()
         producer.register(consumer)
-        producer.dispatch(ModelTrained(model, [{'name': 'loss', 'value': 0.1}, {'name': 'accuracy', 'value': 0.9}]))     
+        producer.dispatch(ModelTrained(model, [{'name': 'loss', 'value': 0.1}, {'name': 'accuracy', 'value': 0.9}]))
         ```
     """
+
     def __init__(self):
-        self.consumers = list[Consumer]() 
+        self.consumers = list[Consumer]()
 
     def register(self, *consumers: Consumer):
         """
@@ -229,10 +236,10 @@ class Producer:
 
 
 def event(cls: type):
-    """ 
+    """
     A decorator to define an Event message. An event will store references to objects
     and is meant to be consumed by consumers inside the scope where they are produced.
-    
+
     Args:
         cls (type): The ocurrence of something that happened represented by a class
 
@@ -242,7 +249,7 @@ def event(cls: type):
     Example:
         ```python
         from torchsystem.services import event
-        
+
         @event
         class ModelTrained:
             model: Callable
