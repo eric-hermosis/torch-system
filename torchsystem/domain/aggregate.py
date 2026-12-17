@@ -16,196 +16,82 @@
 # For inquiries, visit the documentation at eric-m-cardozo.github.io/TorchSystem/
 
 
-from abc import ABC
-from typing import Any, Literal
+from contextlib import AbstractContextManager, nullcontext
+from typing import Any
 
-from torch.nn import Module
+import torch
+from torch.nn import DataParallel, Module
+from torch.nn.parallel import DistributedDataParallel
+from torch.optim import Optimizer
 
-type Phase = Literal["train", "evaluation"] | str
+from torchsystem.context import Context
 
 
-class Aggregate(Module, ABC):
-    """
-    An AGGREGATE is a cluster of associated objects that we treat as a unit for the purpose
-    of data changes. Each AGGREGATE has a root and a boundary. The boundary defines what is
-    inside the AGGREGATE. The root is a single, specific ENTITY contained in the AGGREGATE and
-    provides the IDENTITY of the AGGREGATE. The root is the only member of the AGGREGATE that
-    outside objects are allowed to hold references to.
+class Aggregate(Module):
+    """Keep training methods local while the network runs on the selected devices.
 
-    In deep learning, an AGGREGATE consist not only of a neural network, but also several other
-    components such as optimizers, schedulers, tokenizers, etc.  For example, a transformer model
-    is just a neural network, and in order to perform tasks such as text completion or translation,
-    it needs to be part of an AGGREGATE that includes other components like a tokenizer. The AGGREGATE
-    is responsible for coordinating the interactions between these components.
-
-    Attributes:
-        id (Any): The id of the AGGREGATE ROOT. It should be unique within the AGGREGATE boundary.
-        phase (str): The phase of the AGGREGATE.
-
-    Methods:
-        onphase:
-            A hook that is called when the phase changes. Implement this method to add custom behavior.
-
-        onepoch:
-            A hook that is called when the epoch changes. Implement this method to add custom behavior.
-
-    Example:
-        ```python
-        from torch import Tensor
-        from torch.nn import Module
-        from torch.optim import Optimizer
-        from torchsystem import Aggregate
-        from torchsystem.registry import gethash
-
-        class Classifier(Aggregate):
-            def __init__(self, model: Module, criterion: Module, optimizer: Optimizer):
-                super().__init__()
-                self.epoch = 0
-                self.model = model
-                self.criterion = criterion
-                self.optimizer = optimizer
-
-            @property
-            def id(self) -> str:
-                return gethash(self.model) # See the registry module for more information.
-
-            def onepoch(self):
-                print(f'Epoch: {self.epoch}')
-
-            def onphase(self):
-                print(f'Phase: {self.phase}')
-
-            def forward(self, input: Tensor) -> Tensor:
-                return self.model(input)
-
-            def loss(self, output: Tensor, target: Tensor) -> Tensor:
-                return self.criterion(output, target)
-
-            def fit(self, input: Tensor, target: Tensor) -> tuple[Tensor, Tensor]:
-                self.optimizer.zero_grad()
-                output = self(input)
-                loss = self.loss(output, target)
-                loss.backward()
-                self.optimizer.step()
-                return output, loss
-
-            def evaluate(self, input: Tensor, target: Tensor) -> tuple[Tensor, Tensor]:
-                output = self(input)
-                loss = self.loss(output, target)
-                return output, loss
-        ```
+    Put all trainable parameters in the network. Call the aggregate or its network for
+    forward passes. Access the unwrapped network for portable checkpoints.
     """
 
-    def __init__(self):
+    def __init__(self, network: Module) -> None:
         super().__init__()
-        self.__id = None
+        if not isinstance(network, Module):
+            raise TypeError("The network must be a torch.nn.Module")
+        self.network = network
+        self.context: Context | None = None
 
     @property
-    def id(self) -> Any:
-        """
-        The identity of the AGGREGATE ROOT.
+    def unwrapped(self) -> Module:
+        """Return the original network without parallel wrapper state or key prefixes."""
+        if isinstance(self.network, (DataParallel, DistributedDataParallel)):
+            return self.network.module
+        return self.network
 
-        In Domain-Driven Design, the AGGREGATE ROOT is the single entry point
-        to a cluster of domain objects, and its identity uniquely distinguishes
-        the AGGREGATE within its boundary. This property returns that identity.
+    def prepare(self, context: Context) -> None:
+        """Place all components and parallelize the network once per aggregate."""
+        if self.context is not None:
+            if self.context != context:
+                raise ValueError("Build a fresh aggregate to change execution context")
+            return
+        context.validate()
+        if context.distributed or len(context.devices) > 1:
+            parameters = set(self.network.parameters())
+            if any(
+                parameter.requires_grad and parameter not in parameters
+                for parameter in self.parameters()
+            ):
+                raise ValueError("All trainable parameters must belong to the parallel network")
+        self._validate_optimizers(context.device)
+        self.to(context.device)
+        self.network = context.wrap(self.network)
+        self.context = context
 
-        Key points:
-            - Immutable once assigned to preserve AGGREGATE consistency and invariants.
-            - Accessing the ID before initialization raises an error to prevent
-            unsafe operations on an uninitialized AGGREGATE ROOT.
-            - Ensures that all domain operations relying on identity are deterministic
-            and safe.
+    def _validate_optimizers(self, target: torch.device) -> None:
+        """Moving a network can leave its optimizer pointing at obsolete parameters."""
+        if target.type == "cuda" and target.index is None:
+            target = torch.device("cuda", torch.cuda.current_device())
+        for component in vars(self).values():
+            if not isinstance(component, Optimizer):
+                continue
+            devices = {
+                parameter.device
+                for group in component.param_groups
+                for parameter in group["params"]
+            }
+            for device in devices:
+                if device.type != target.type or (
+                    device.index is not None and target.index is not None and device != target
+                ):
+                    raise ValueError(
+                        "Move the network to context.device before creating the optimizer"
+                    )
 
-        Raises:
-            ValueError: If the AGGREGATE ROOT's ID has not been initialized.
+    def no_sync(self) -> AbstractContextManager:
+        """Accumulate gradients locally. Include both forward and backward in the block."""
+        if isinstance(self.network, DistributedDataParallel):
+            return self.network.no_sync()
+        return nullcontext()
 
-        Returns:
-            Any: The unique identifier of the AGGREGATE ROOT within its boundary.
-        """
-        if self.__id is None:
-            raise ValueError("Aggregate ID is not initialized")
-        return self.__id
-
-    def initialize(self, id: Any):
-        """
-        Initializes the identity of the AGGREGATE ROOT.
-
-        This method allows deferred assignment of identity when the creation of
-        the AGGREGATE depends on external factors (e.g., database-generated IDs,
-        hashes of components). Once set, the ID is immutable to uphold the AGGREGATE's
-        invariants and consistency rules.
-
-        Args:
-            id (Any): A unique identifier for the AGGREGATE ROOT.
-
-        Raises:
-            ValueError: If the AGGREGATE ROOT already has an initialized identity.
-        """
-        if self.__id is not None:
-            raise ValueError("Aggregate ID already initialized")
-        self.__id = id
-
-    def is_initialized(self) -> bool:
-        """
-        Checks whether the AGGREGATE ROOT has an assigned identity.
-
-        Some domain operations require that the AGGREGATE ROOT has a valid identity
-        before executing (e.g., persisting the aggregate).
-        This method allows the domain logic to verify readiness safely.
-
-        Returns:
-            bool: True if the AGGREGATE ROOT has an initialized identity, False otherwise.
-
-        Warning:
-            If the `id` property is overridden in a subclass (e.g., computed dynamically
-            instead of stored in `self.__id`), this method may return False even if the
-            aggregate has a valid identity.
-        """
-        return self.__id is not None
-
-    @property
-    def phase(self) -> Literal["train", "evaluation"]:
-        """
-        The phase of the AGGREGATE. The phase is a property of neural networks that not only describes
-        the current state of the network, but also determines how the network should behave.
-
-        During the training phase, the network stores the gradients of the weights and biases, and uses them
-        to update the weights and biases. Evaluation mode changes layer behavior. Use torch.inference_mode() separately
-        to disable gradient tracking.
-
-        Returns:
-            Literal['train', 'evaluation']: The current phase of the AGGREGATE.
-        """
-        return "train" if self.training else "evaluation"
-
-    @phase.setter
-    def phase(self, value: Phase):
-        """
-        Set the phase of the AGGREGATE. When the phase changes, the onphase hook method is called.
-        The phase will be set to 'train' if the value is 'train', otherwise it will be set to 'evaluation'.
-
-        Changing the phase of the AGGREGATE will set all the modules in the AGGREGATE to the training or
-        evaluation mode respectively.
-
-        Args:
-            value (str): The phase of the AGGREGATE. It can be either 'train' or 'evaluation'.
-        """
-        self.train() if value == "train" else self.eval()
-        self.onphase()
-
-    def onphase(self):
-        """
-        A hook that is called when the phase changes. Implement this method to add custom behavior.
-        """
-
-    def onepoch(self):
-        """
-        A hook that is called when the epoch changes. Implement this method to add custom behavior.
-        """
-
-    def __setattr__(self, name, value):
-        if name == "epoch" and hasattr(self, "epoch"):
-            super().__setattr__(name, value)
-            self.onepoch()
-        else:
-            super().__setattr__(name, value)
+    def forward(self, *arguments: Any, **keywords: Any) -> Any:
+        return self.network(*arguments, **keywords)

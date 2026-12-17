@@ -55,40 +55,26 @@ poetry build
 
 ### Aggregates
 
-Usually, a machine learning model consists of more than just a neural network. In practice, it involves a cluster of interrelated objects that need to work together to perform a specific task. For example, in a classification problem, you may need:
+An [Aggregate](domain.md) keeps the classifier's training methods available while its network runs on one device or across workers. Pass the trainable network to the base constructor. Calling `self(inputs)` uses the active parallel wrapper.
 
-- The neural network itself
-
-- A loss function to guide training
-
-- An optimizer to update parameters
-
-- Metrics to evaluate performance
-
-- Additional logic for training, evaluation, or preprocessing
-
-All these components form a cohesive unit that must be managed consistently. To reflect this in our code and ensure proper encapsulation, we can define an `Aggregate`.
-
-```python 
-from torch import Tensor 
+```python
+from torch import Tensor
 from torch.nn import Module
 from torch.optim import Optimizer
+
 from torchsystem import Aggregate
 from torchsystem.registry import gethash, getname
 
+
 class Classifier(Aggregate):
-    def __init__(self, nn: Module, criterion: Module, optimizer: Optimizer):
-        super().__init__()
+    def __init__(self, network: Module, criterion: Module, optimizer: Optimizer) -> None:
+        super().__init__(network)
         self.epoch = 0
-        self.nn = nn
         self.criterion = criterion
         self.optimizer = optimizer
-        self.name = getname(nn)
-        self.hash = gethash(nn)
+        self.name = getname(network)
+        self.hash = gethash(network)
 
-    def forward(self, input: Tensor) -> Tensor:
-        return self.nn(input)
-     
     def loss(self, outputs: Tensor, targets: Tensor) -> Tensor:
         return self.criterion(outputs, targets)
 
@@ -99,29 +85,13 @@ class Classifier(Aggregate):
         loss.backward()
         self.optimizer.step()
         return loss
-    
-    def evaluate(self, inputs: Tensor, targets: Tensor) -> Tensor: 
+
+    def evaluate(self, inputs: Tensor, targets: Tensor) -> Tensor:
         outputs = self(inputs)
         return self.loss(outputs, targets)
 ```
 
-This aggregate wraps all the essential components of a classification model and exposes clear methods (fit and evaluate) for performing domain-specific tasks. 
-
-By using an aggregate:
-
-- State changes are managed consistently.
-
-- Training and evaluation logic is encapsulated within the model itself.
-
-- Additional components, such as metrics or logging, can be easily integrated.
-
-This approach ensures that your model is more than just a network—it’s a self-contained, manageable unit ready to interact with services and pipelines.
-
-Note: We imported two utility functions from the registry module: `gethash` and `getname`.
-
-- `gethash(nn)` fingerprints the registered class and its constructor configuration. Networks with the same configuration share a fingerprint even when their trained weights differ.
-
-- `getname(nn)` provides a human-readable, non-unique name for the network.
+Use `model.unwrapped` for portable network checkpoints. The example keeps the epoch on the classifier. The registry supplies a configuration fingerprint through `gethash(network)` and a display name through `getname(network)`.
 
 To use functions from the registry module, you first need to register your neural network with the framework. For example:
 
@@ -143,6 +113,7 @@ from typing import Iterable
 from src.classifier import Classifier
 from torch import Tensor, inference_mode
 
+from examples.cli import average_training_metrics
 from torchsystem.depends import Depends, Provider
 from torchsystem.services import Producer, Service, event
 
@@ -181,17 +152,17 @@ def average_loss(step, loader, device):
 @service.handler
 def train(
     model: Classifier, loader: Iterable[tuple[Tensor, Tensor]], device: str = Depends(device)
-):
-    model.phase = "train"
+) -> None:
+    model.train()
     loss = average_loss(model.fit, loader, device)
-    producer.dispatch(Trained(model, {"loss": loss}))
+    producer.dispatch(Trained(model, average_training_metrics({"loss": loss})))
 
 
 @service.handler
 def evaluate(
     model: Classifier, loader: Iterable[tuple[Tensor, Tensor]], device: str = Depends(device)
-):
-    model.phase = "evaluation"
+) -> None:
+    model.eval()
     with inference_mode():
         loss = average_loss(model.evaluate, loader, device)
     producer.dispatch(Evaluated(model, {"loss": loss}))
@@ -206,12 +177,11 @@ Register a consumer with `training.producer.register(checkpoints.consumer)`. Dis
 The MNIST consumer increments the epoch, reports the loss and saves a checkpoint. The `examples.checkpoint` helper lives in this repository.
 
 ```python
-from dataclasses import dataclass
-
 from src.training import Evaluated, Trained, provider
 
 from examples.checkpoint import save
-from torchsystem.services import Consumer, Publisher
+from examples.cli import is_primary
+from torchsystem.services import Consumer
 
 consumer = Consumer(provider=provider)
 
@@ -222,14 +192,19 @@ def bump_epoch(event: Trained):
 
 
 @consumer.handler
-def print_metrics(event: Trained | Evaluated):
+def print_metrics(event: Trained | Evaluated) -> None:
+    if not is_primary():
+        return
+    phase = "train" if event.model.training else "evaluation"
     print("-----------------------------------------------------------------")
-    print(f"{event.model.phase} epoch {event.model.epoch}, Average loss: {event.results['loss'].item()}, ")
+    print(f"{phase} epoch {event.model.epoch}, Average loss: {event.results['loss'].item()}, ")
     print("-----------------------------------------------------------------")
 
 
 @consumer.handler
-def persist_model(event: Trained):
+def persist_model(event: Trained) -> None:
+    if not is_primary():
+        return
     save(event.model)
 ```
 
@@ -266,32 +241,40 @@ Publishing queues work and returns `None`. Messages can finish out of order. Eac
 
 ### Compiler
 
-Move the network to its target device before creating the optimizer. The example pipeline builds the classifier, prepares a run according to the command line, and optionally compiles the classifier on GPU.
+A [Compiler](compiler.md) runs your steps in order. Pass a `Context` to add automatic device placement, graph compilation and parallel execution. In the MNIST example the first step places parameters before creating the optimizer. The second restores the checkpoint before the compiler wraps the network.
 
 ```python
+from argparse import Namespace
+
 from src.classifier import Classifier
-from src.training import device, provider
-from torch.nn import Module
-from torch.optim import Optimizer
+from src.training import provider
+from torch.nn import CrossEntropyLoss, Module
+from torch.optim import SGD
 
 from examples.checkpoint import prepare
-from torchsystem import Depends
-from torchsystem.compiler import Compiler, compile
+from torchsystem import Compiler, Context, Depends
+from torchsystem.compiler import current_context
 
 compiler = Compiler[Classifier](provider=provider)
 
 
 @compiler.step
-def build_model(nn: Module, criterion: Module, optimizer: Optimizer, args):
-    classifier = Classifier(nn, criterion, optimizer)
-    prepare(classifier, args, "synthetic-MNIST" if args.smoke else "MNIST")
-    return classifier
+def build_model(
+    network: Module, arguments: Namespace, context: Context = Depends(current_context)
+) -> tuple[Classifier, Namespace]:
+    # Moving the network can replace parameters. Build the optimizer afterwards.
+    network.to(context.device)
+    optimizer = SGD(network.parameters(), lr=arguments.lr)
+    return Classifier(network, CrossEntropyLoss(), optimizer), arguments
 
 
 @compiler.step
-def compile_model(classifier: Classifier, device: str = Depends(device)):
-    return compile(classifier) if device != "cpu" else classifier
+def restore(classifier: Classifier, arguments: Namespace) -> Classifier:
+    prepare(classifier, arguments, "synthetic-MNIST" if arguments.smoke else "MNIST")
+    return classifier
 ```
+
+Use `compiler.compile(network, arguments, context=Context("cpu", backend=None))` for eager CPU execution. For a single process with two GPUs use `Context(devices=["cuda:0", "cuda:1"])`. For one process per GPU use `Context("cuda", distributed=True)` with an initialized process group. The default graph backend is Inductor.
 
 ### Training script
 
@@ -300,6 +283,13 @@ From a checkout with PyTorch installed, run a complete CPU epoch using synthetic
 ```bash
 python examples/mnist-mlp/main.py --smoke
 python examples/cifar-vit/main.py --smoke
+```
+
+Run the same pipeline with two distributed CPU workers. The scripts initialize Gloo, shard training data, and save a single checkpoint on rank zero.
+
+```bash
+torchrun --standalone --nproc-per-node=2 examples/mnist-mlp/main.py --smoke
+torchrun --standalone --nproc-per-node=2 examples/cifar-vit/main.py --smoke
 ```
 
 For real MNIST and CIFAR-10 data, install a compatible torchvision build with `python -m pip install -r examples/requirements.txt` and omit `--smoke`. CIFAR-10 trains depths 3, 6 and 9 by default. Use `--layers 3` to select one depth.
@@ -317,6 +307,8 @@ python examples/mnist-mlp/main.py --smoke --weights PATH --lr 0.1
 
 ### Migration notes
 
+Pass the network to `Aggregate(network)`. Use `train()`, `eval()` and `training` for mode changes. Keep identity and epoch tracking in application code. See the [Aggregate migration guide](domain.md) for checkpoint handling and removed hooks.
+
 Use `torchsystem.services.event`, `Producer` and `Consumer` for synchronous dispatch. The separate `torchsystem.domain.Event` and `Events` queue API has been removed. Replace queue commits with explicit dispatch where side effects should occur.
 
 Configuration hashes now start with `v2-`. Use `gethash(model, version=1)` with the original constructor arguments and keyword order to find legacy filenames. Registration no longer changes PyTorch serialization permissions.
@@ -325,13 +317,13 @@ Configuration hashes now start with `v2-`. Use `gethash(model, version=1)` with 
 
 Here is a more detailed list of features with links to their documentation.
 
-- [**Aggregates**](https://eric-m-cardozo.github.io/TorchSystem/domain/): Define the structure of your domain by grouping related entities and enforcing consistency within their boundaries. They encapsulate both data and behavior, ensuring that all modifications occur through controlled operations.
+- [**Aggregates**](domain.md) keep training methods local while the network runs across devices.
 
 - [**Registry**](https://eric-m-cardozo.github.io/TorchSystem/registry/) — Capture constructor metadata and compare model configurations.
 
 - [**Dependency Injection**](https://eric-m-cardozo.github.io/TorchSystem/depends/): The framework provides a robust dependency injection system that allows you to define and inject dependencies. This enables you to define your logic in terms of interfaces and inject implementations later. 
 
-- [**Compilers**](https://eric-m-cardozo.github.io/TorchSystem/compiler/): Building aggregates can be a complex process. In the context of deep learning, aggregates not only need to be built but also compiled, making compilation an integral part of the construction process. This framework provides a Compiler class to help define and manage the compilation process for your aggregates
+- [**Compilers**](compiler.md) build models through user-defined steps and prepare them for an execution context.
 
 - [**Services**](https://eric-m-cardozo.github.io/TorchSystem/services/): Define stateless operations that fulfill domain-specific tasks using ubiquitous language. 
 

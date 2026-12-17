@@ -8,10 +8,8 @@ import torch
 from model import ViT
 from src import persistence, training
 from src.compilation import compiler
-from torch.nn import CrossEntropyLoss
-from torch.optim import Adam
 
-from examples.cli import loaders, options
+from examples.cli import execution, loaders, options, set_epoch
 from torchsystem.registry import register
 
 if __name__ == "__main__":
@@ -21,24 +19,25 @@ if __name__ == "__main__":
     torch.backends.cudnn.benchmark = False
     basicConfig(level=INFO)
     register(ViT)
-    training.provider.override(training.device, lambda: args.device)
-    training.producer.register(persistence.consumer)
+    with execution(args) as context:
+        training.provider.override(training.device, lambda: str(context.device))
+        training.producer.register(persistence.consumer)
 
-    depths = [args.layers] if args.layers else ([1] if args.smoke else [3, 6, 9])
-    for depth in depths:
-        nn = ViT(
-            patch_size=4,
-            input_channels=3,
-            image_size=32,
-            model_dimension=128,
-            ffn_hidden_dimension=256,
-            number_of_heads=4,
-            number_of_layers=depth,
-            number_of_classes=10,
-        ).to(args.device)
-        optimizer = Adam(nn.parameters(), lr=args.lr)
-        classifier = compiler.compile(nn, CrossEntropyLoss(), optimizer, args)
-        train, evaluation = loaders(args)
-        for _ in range(args.epochs):
-            training.train(classifier, train)
-            training.evaluate(classifier, evaluation)
+        depths = [args.layers] if args.layers else ([1] if args.smoke else [3, 6, 9])
+        for depth in depths:
+            network = ViT(
+                patch_size=4,
+                input_channels=3,
+                image_size=32,
+                model_dimension=128,
+                ffn_hidden_dimension=256,
+                number_of_heads=4,
+                number_of_layers=depth,
+                number_of_classes=10,
+            )
+            classifier = compiler.compile(network, args, context=context)
+            train, evaluation = loaders(args)
+            for _ in range(args.epochs):
+                set_epoch(train, classifier.epoch)
+                training.train(classifier, train)
+                training.evaluate(classifier, evaluation)

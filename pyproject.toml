@@ -1,6 +1,6 @@
 [project]
 name = "torchsystem"
-version = "1.5.0"
+version = "2.0.0"
 description = "A framework for creating message-driven machine learning systems with PyTorch"
 authors = [{name = "Eric Hermosis", email = "eric.m.cardozo@gmail.com"}]
 license = "Apache-2.0"

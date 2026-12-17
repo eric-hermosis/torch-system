@@ -47,7 +47,7 @@ def test_explicit_checkpoint_modes(tmp_path, monkeypatch):
     def build():
         net = nn.Linear(2, 1)
         model = SimpleNamespace(
-            nn=net,
+            unwrapped=net,
             optimizer=SGD(net.parameters(), lr=args.lr),
             name="linear",
             hash="v2-test",
@@ -72,7 +72,7 @@ def test_explicit_checkpoint_modes(tmp_path, monkeypatch):
     args.resume = None
     args.weights = path
     new = build()
-    assert torch.equal(new.nn.weight, first.nn.weight)
+    assert torch.equal(new.unwrapped.weight, first.unwrapped.weight)
     assert new.optimizer.param_groups[0]["lr"] == 0.1
     assert new.epoch == 0 and new.checkpoint_path != path
 
@@ -111,7 +111,7 @@ def test_mnist_weighted_loss_and_inference(example_module):
 
     loader = [(torch.tensor([1.0, 3.0]), torch.zeros(2)), (torch.tensor([8.0]), torch.zeros(1))]
     training.producer.dispatch = observed.append
-    model = SimpleNamespace(evaluate=evaluate)
+    model = SimpleNamespace(evaluate=evaluate, eval=lambda: None)
     training.evaluate(model, loader, "cpu")
     assert observed[0].results["loss"].item() == 4
     with pytest.raises(ValueError, match="empty"):
@@ -122,7 +122,11 @@ def test_cifar_metrics_are_phase_local(example_module):
     training = example_module("cifar-vit", "training")
     metrics = example_module("cifar-vit", "metrics").Metrics()
     model = SimpleNamespace(
-        metrics=metrics, fit=lambda x, y: (y, x.mean()), evaluate=lambda x, y: (y + 1, x.mean())
+        train=lambda: None,
+        eval=lambda: None,
+        metrics=metrics,
+        fit=lambda x, y: (y, x.mean()),
+        evaluate=lambda x, y: (y + 1, x.mean()),
     )
     observed = []
     training.producer.dispatch = observed.append
@@ -140,7 +144,11 @@ def test_reject_inconsistent_checkpoint_before_loading(tmp_path):
     net = nn.Linear(1, 1)
     first = net.weight.detach().clone()
     model = SimpleNamespace(
-        nn=net, optimizer=SGD(net.parameters(), lr=0.001), name="linear", hash="test", epoch=0
+        unwrapped=net,
+        optimizer=SGD(net.parameters(), lr=0.001),
+        name="linear",
+        hash="test",
+        epoch=0,
     )
     args = SimpleNamespace(resume=None, weights=None, batch_size=4)
     checkpoint.prepare(model, args, "test")

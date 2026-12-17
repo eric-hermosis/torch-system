@@ -1,13 +1,17 @@
-"""Local, single-process checkpoints for the two example scripts."""
+"""Portable network checkpoints shared by the two example scripts."""
 
+from argparse import Namespace
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from typing import Any
 from uuid import uuid4
 
 import torch
 
+from examples.cli import is_primary
 
-def prepare(model, args, dataset: str):
+
+def prepare(model: Any, args: Namespace, dataset: str) -> None:
     """Start fresh, resume an epoch, or warm-start only the network."""
     optimizer = model.optimizer
     config = {
@@ -33,16 +37,17 @@ def prepare(model, args, dataset: str):
                 for key, value in optimizer.defaults.items()
             ):
                 raise ValueError("Checkpoint optimizer parameter groups differ")
-        model.nn.load_state_dict(state["nn"])
+        model.unwrapped.load_state_dict(state["nn"])
         if args.resume:
             optimizer.load_state_dict(state["optimizer"])
             model.epoch = epoch
     model.checkpoint_path = path
     model.checkpoint_config = config
-    print(f"Checkpoint: {path} | Starting epoch: {model.epoch}")
+    if is_primary():
+        print(f"Checkpoint: {path} | Starting epoch: {model.epoch}")
 
 
-def save(model):
+def save(model: Any) -> None:
     """Replace the last checkpoint only after the complete new file is closed."""
     path = model.checkpoint_path
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -53,7 +58,7 @@ def save(model):
             {
                 "epoch": model.epoch,
                 "config": model.checkpoint_config,
-                "nn": model.nn.state_dict(),
+                "nn": model.unwrapped.state_dict(),
                 "optimizer": model.optimizer.state_dict(),
             },
             temp,

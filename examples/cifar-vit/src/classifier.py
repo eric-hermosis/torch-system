@@ -1,29 +1,20 @@
-from src.metrics import Metrics
 from torch import Tensor, argmax
 from torch.nn import Module
 from torch.optim import Optimizer
-
+from src.metrics import Metrics
 from torchsystem import Aggregate
 from torchsystem.registry import gethash, getname
 
 
 class Classifier(Aggregate):
-    def __init__(self, nn: Module, criterion: Module, optimizer: Optimizer):
-        super().__init__()
-        self.nn = nn
+    def __init__(self, network: Module, criterion: Module, optimizer: Optimizer) -> None:
+        super().__init__(network)
+        self.epoch = 0
         self.criterion = criterion
         self.optimizer = optimizer
+        self.name = getname(network)
+        self.hash = gethash(network)
         self.metrics = Metrics()
-        self.hash = gethash(nn)
-        self.name = getname(nn)
-        self.epoch = 0
-
-    @property
-    def id(self):
-        return self.hash
-
-    def forward(self, input: Tensor) -> Tensor:
-        return self.nn(input)
 
     def loss(self, outputs: Tensor, targets: Tensor) -> Tensor:
         return self.criterion(outputs, targets)

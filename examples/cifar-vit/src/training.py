@@ -3,6 +3,7 @@ from typing import Iterable
 from src.classifier import Classifier
 from torch import Tensor, inference_mode
 
+from examples.cli import average_training_metrics
 from torchsystem.depends import Depends, Provider
 from torchsystem.services import Producer, Service, event
 
@@ -17,22 +18,22 @@ def device() -> str: ...
 @service.handler
 def train(
     model: Classifier, loader: Iterable[tuple[Tensor, Tensor]], device: str = Depends(device)
-):
-    model.phase = "train"
+) -> None:
+    model.train()
     model.metrics.reset()
     for inputs, targets in loader:
         inputs, targets = inputs.to(device), targets.to(device)
         predictions, loss = model.fit(inputs, targets)
         model.metrics.update(loss, predictions, targets)
     results = model.metrics.compute()
-    producer.dispatch(Trained(model, results, loader))
+    producer.dispatch(Trained(model, average_training_metrics(results), loader))
 
 
 @service.handler
 def evaluate(
     model: Classifier, loader: Iterable[tuple[Tensor, Tensor]], device: str = Depends(device)
-):
-    model.phase = "evaluation"
+) -> None:
+    model.eval()
     model.metrics.reset()
     with inference_mode():
         for inputs, targets in loader:

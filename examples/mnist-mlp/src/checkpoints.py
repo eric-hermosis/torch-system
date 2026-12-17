@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from src.training import Evaluated, Trained, provider
 
 from examples.checkpoint import save
+from examples.cli import is_primary
 from torchsystem.services import Consumer, Publisher
 
 consumer = Consumer(provider=provider)
@@ -14,16 +15,19 @@ def bump_epoch(event: Trained):
 
 
 @consumer.handler
-def print_metrics(event: Trained | Evaluated):
+def print_metrics(event: Trained | Evaluated) -> None:
+    if not is_primary():
+        return
+    phase = "train" if event.model.training else "evaluation"
     print("-----------------------------------------------------------------")
-    print(
-        f"{event.model.phase} epoch {event.model.epoch}, Average loss: {event.results['loss'].item()}, "
-    )
+    print(f"{phase} epoch {event.model.epoch}, Average loss: {event.results['loss'].item()}, ")
     print("-----------------------------------------------------------------")
 
 
 @consumer.handler
-def persist_model(event: Trained):
+def persist_model(event: Trained) -> None:
+    if not is_primary():
+        return
     save(event.model)
 
 
@@ -37,7 +41,9 @@ class Metric:
 
 
 @consumer.handler
-def deliver_metrics(event: Trained | Evaluated):
+def deliver_metrics(event: Trained | Evaluated) -> None:
+    if not is_primary():
+        return
     for name, value in event.results.items():
         publisher.publish(
             Metric(
