@@ -1,4 +1,4 @@
-# Copyright 2024 Eric M. Cardozo (Eric Hermosis)
+# Copyright 2024 Eric Hermosis
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -13,226 +13,213 @@
 
 
 from collections.abc import Callable
-from typing import Any
+from inspect import (
+    isasyncgenfunction,
+    isgeneratorfunction,
+    signature,
+)
+from threading import RLock
+from typing import Any, cast
+from weakref import WeakSet
 
 from torchsystem.depends import Depends as Depends
-from torchsystem.depends import Provider, inject
+from torchsystem.depends import Provider, _dependencies, inject
+from torchsystem.services._delivery import Handlers, Sender, current_sender
+from torchsystem.services._handlers import same_handler
+
+# Route changes can originate in a sync handler running in a worker thread.
+# Never hold this lock during I/O or handler execution.
+_routes = RLock()
 
 
-class Subscriber:
-    """
-    A SUBSCRIBER is a component that listens for messages published processes them accordingly.
+def _validate(topic: str):
+    if not isinstance(topic, str):
+        raise TypeError("Topics must be strings")
+    if not topic.strip():
+        raise ValueError("Topics cannot be empty")
 
-    Unlike a CONSUMER, a SUBSCRIBER receives messages only from the topics it has subscribed to
-    and it's the PUBLISHER's responsibility to route the messages accordingly.
 
-    Methods:
-        register:
-            Registers a message type and its corresponding handler function.
+def _prepare(handler: Callable, provider: Provider) -> Callable:
+    target = getattr(handler, "__call__", None)
+    if any(isgeneratorfunction(fn) or isasyncgenfunction(fn) for fn in (handler, target)):
+        raise TypeError("Subscriber handlers must be regular functions or coroutines")
+    try:
+        sig = signature(handler)
+    except ValueError:
+        # Some extension callables do not expose a Python signature.
+        return handler
+    dependencies = _dependencies(handler, sig)
+    bound = sig.bind_partial(object())
+    for name in dependencies:
+        bound.arguments.setdefault(name, None)
+    sig.bind(*bound.args, **bound.kwargs)
+    if not dependencies:
+        return handler
+    bound = inject(provider)(handler)
+    setattr(bound, "__pubsub_original__", handler)
+    return bound
 
-        subscribe:
-            Decorator for registering a handler function to one or more topics.
 
-        receive:
-            Receives a message from a given topic and triggers the corresponding handler functions
-            to process it.
+def _original(handler: Callable) -> Callable:
+    # Only unwrap our own injection layer. An outer user decorator using
+    # functools.wraps may have copied the marker onto a different wrapper.
+    original = getattr(handler, "__pubsub_original__", None)
+    if original is not None and getattr(handler, "__wrapped__", None) is original:
+        return original
+    return handler
 
-    Example:
-        ```python
-        from torchsystem import Depends
-        from torchsystem.services import Subscriber
-        from torchsystem.services import Publisher
 
-        subscriber = Subscriber()
-        metricsdb = []
-
-        def metrics():
-            return metricsdb
-
-        @subscriber.subscribe('loss', 'accuracy')
-        def store_metric(metric, metrics: list = Depends(metrics)):
-            metrics.append(metric)
-
-        @subscriber.subscribe('accuracy')
-        def on_accuracy_to_high(metric):
-            if metric > 0.99:
-                raise StopIteration
-
-        publisher = Publisher()
-        publisher.register(subscriber)
-
-        publisher.publish(0.1, 'loss')
-        publisher.publish(0.9, 'accuracy')
-        assert metricsdb == [0.1, 0.9]
-
-        try:
-            publisher.publish(1.0, 'accuracy')
-        except StopIteration:
-            print("Early stopping")
-        ```
-    """
+class Subscriber(Sender):
+    """Group synchronous and asynchronous handlers for exact string topics."""
 
     def __init__(
         self,
         name: str | None = None,
         *,
         provider: Provider | None = None,
+        max_pending: int = 1024,
+        max_concurrency: int = 4,
     ):
+        super().__init__(max_pending=max_pending)
+        if not isinstance(max_concurrency, int) or max_concurrency < 1:
+            raise ValueError("max_concurrency must be a positive integer")
+        self.max_concurrency = max_concurrency
         self.name = name
         self.provider = provider or Provider()
-        self.handlers = dict[str, list[Callable[..., None]]]()
+        self._publishers = WeakSet[Publisher]()
+        self._handlers: dict[str, list[tuple[Callable, Callable]]] = {}
+
+    def _disconnect(self):
+        with _routes:
+            for publisher in list(self._publishers):
+                publisher.unregister(self)
+            self._handlers.clear()
 
     @property
     def dependency_overrides(self) -> dict:
-        """
-        Returns the dependency overrides for the subscriber. This is useful for late binding,
-        testing and changing the behavior of the subscriber in runtime.
-
-        Returns:
-            dict: A dictionary of the dependency map.
-
-        Example:
-            ```python
-            subscriber = Subscriber()
-            ...
-
-            subscriber.dependency_overrides[db] = lambda: []
-            ```
-        """
         return self.provider.dependency_overrides
 
     def override(self, dependency: Callable, implementation: Callable):
-        """
-        Overrides a dependency with an implementation.
+        self.provider.override(dependency, implementation)
 
-        Args:
-            dependency (Callable): The dependency function to override.
-            implementation (Callable): The implementation of the function.
-        """
-        self.dependency_overrides[dependency] = implementation
+    def _snapshot(self, topic: str) -> Handlers:
+        return tuple((self, fn) for _, fn in self._handlers.get(topic, ()))
 
-    def register(self, topic: str, wrapped: Callable[..., None]) -> None:
-        """
-        Registers a handler function with a given topic.
+    def _refresh(self, topic: str):
+        for publisher in self._publishers:
+            publisher._refresh(topic)
 
-        Args:
-            topic (str): The topic to register the handler function to.
-            wrapped (Callable[..., None]): The handler function to register.
-        """
-        injected = inject(self.provider)(wrapped)
-        self.handlers.setdefault(topic, []).append(injected)
+    def register[F: Callable](self, topic: str, wrapped: F) -> F:
+        """Bind a callable once per topic and return its dependency-injected version."""
+        return self.subscribe(topic)(wrapped)
 
-    def subscribe(self, *topics: str) -> Callable[..., None]:
-        """
-        Decorator for registering a handler function to one or more topics.
+    def subscribe[F: Callable](self, *topics: str) -> Callable[[F], F]:
+        """Decorate a handler for one or more topics."""
+        if not topics:
+            raise ValueError("Supply at least one topic")
+        for topic in topics:
+            _validate(topic)
 
-        Args:
+        def decorate(wrapped: F) -> F:
+            with _routes:
+                if self._closed:
+                    raise RuntimeError("Subscriber is closed")
+                # Reuse one injected wrapper across topics, including stacked decorators.
+                original = _original(wrapped)
+                binding = next(
+                    (
+                        pair
+                        for handlers in self._handlers.values()
+                        for pair in handlers
+                        if same_handler(pair[0], original)
+                    ),
+                    None,
+                )
+                if binding is None:
+                    binding = (original, _prepare(original, self.provider))
+                for topic in topics:
+                    handlers = self._handlers.setdefault(topic, [])
+                    if not any(pair is binding for pair in handlers):
+                        handlers.append(binding)
+                        self._refresh(topic)
+                return cast(F, binding[1])
 
-            *topics (str): The topics to register the handler function to.
+        return decorate
 
-        Returns:
-            Callable[..., None]: The decorated handler function.
+    def unsubscribe(self, topic: str, handler: Callable | None = None) -> None:
+        """Remove one handler, or all handlers on this topic, from future deliveries."""
+        _validate(topic)
+        with _routes:
+            original = _original(handler) if handler is not None else None
+            remaining = [
+                pair
+                for pair in self._handlers.get(topic, ())
+                if original is not None and not same_handler(pair[0], original)
+            ]
+            if remaining:
+                self._handlers[topic] = remaining
+            else:
+                self._handlers.pop(topic, None)
+            self._refresh(topic)
 
-        Example:
-            ```python
-            subscriber = Subscriber()
-
-            @subscriber.subscribe('loss', 'accuracy')
-            def store_metric(metric, metrics = Depends(metrics)):
-                ...
-            ```
-        """
-
-        def handler(wrapped: Callable[..., None]):
-            for topic in topics:
-                self.register(topic, wrapped)
-            return wrapped
-
-        return handler
-
-    def receive(self, message: Any, topic: str):
-        """
-        Receives a message from a given topic and triggers the corresponding handler functions
-        to process it. This is called by the PUBLISHER but is also useful for deliver messages
-        between handlers directly.
-
-        Args:
-            message (Any): The message to process.
-            topic (str): The topic to process the message from.
-
-        Example:
-            ```python
-            subscriber = Subscriber()
-
-            @subscriber.subscribe('metrics')
-            def store_metric(metrics: list):
-                for metric in metrics:
-                    subscriber.receive(metric, metric['name'])
-
-            @subscriber.subscribe('loss')
-            def on_loss(loss):
-                print(f"Loss: {loss['value']}")
-
-            @subscriber.subscribe('accuracy')
-            def on_accuracy(accuracy):
-                print(f"Accuracy: {accuracy['value']}")
-
-            subscriber.receive([
-                {'name': 'loss', 'value': 0.1},
-                {'name': 'accuracy', 'value': 0.9}],
-            topic='metrics')
-
-            # Output:
-            # Loss: 0.1
-            # Accuracy: 0.9
-            ```
-        """
-        for handler in self.handlers.get(topic, []):
-            handler(message)
+    def receive(self, message: Any, topic: str) -> None:
+        """Queue direct delivery. Nested forwards drain with the originating publisher."""
+        _validate(topic)
+        with _routes:
+            handlers = self._snapshot(topic)
+        (current_sender.get() or self)._send(message, topic, handlers)
 
 
-class Publisher:
-    """
-    A PUBLISHER is a component that sends messages to one or more SUBSCRIBERS. Unlike a PRODUCER
-    It's the PUBLISHER's responsibility to route the messages to the corresponding SUBSCRIBERS.
+class Publisher(Sender):
+    """Send messages to matching handlers without waiting for external I/O.
 
-    Methods:
-        register: Registers one or more SUBSCRIBERS to the PUBLISHER.
-        publish: Publishes a message to one or more SUBSCRIBERS based on the topic.
-
-    Example:
-        ```python
-        from torchsystem.services import Subscriber
-
-        subscriber = Subscriber()
-
-        @subscriber.subscribe('loss')
-        def on_loss(loss):
-            print(f"Loss: {loss}")
-
-        publisher = Publisher()
-        publisher.register(subscriber)
-        publisher.publish(0.1, 'loss')
-        ```
+    Use a regular or async context manager to drain accepted work on exit.
     """
 
-    def __init__(self) -> None:
-        self.subscribers = list[Subscriber]()
+    def __init__(self, *, max_pending: int = 1024):
+        super().__init__(max_pending=max_pending)
+        self._subscribers: dict[Subscriber, None] = {}
+        self._topics: dict[str, Handlers] = {}
 
-    def publish(self, message: Any, topic: str) -> None:
-        """
-        Publishes a message to one or more SUBSCRIBERS based on the topic.
+    def _disconnect(self):
+        with _routes:
+            for subscriber in self._subscribers:
+                subscriber._publishers.discard(self)
+            self._subscribers.clear()
+            self._topics.clear()
 
-        Args:
-            message (Any): The message to publish.
-            topic (str): The topic to publish the message to.
-        """
-        for subscriber in self.subscribers:
-            subscriber.receive(message, topic)
+    def _refresh(self, topic: str):
+        handlers = tuple(fn for sub in self._subscribers for fn in sub._snapshot(topic))
+        if handlers:
+            self._topics[topic] = handlers
+        else:
+            self._topics.pop(topic, None)
 
     def register(self, *subscribers: Subscriber) -> None:
-        """
-        Registers one or more SUBSCRIBERS to the PUBLISHER.
-        """
-        for subscriber in subscribers:
-            self.subscribers.append(subscriber)
+        """Connect subscribers, including any topics they add later."""
+        with _routes:
+            for subscriber in subscribers:
+                if self._closed or subscriber._closed:
+                    raise RuntimeError("Cannot register a closed endpoint")
+                if subscriber not in self._subscribers:
+                    self._subscribers[subscriber] = None
+                    subscriber._publishers.add(self)
+                    for topic in subscriber._handlers:
+                        self._refresh(topic)
+
+    def unregister(self, *subscribers: Subscriber) -> None:
+        """Disconnect subscribers without changing already accepted deliveries."""
+        with _routes:
+            for subscriber in subscribers:
+                if subscriber in self._subscribers:
+                    del self._subscribers[subscriber]
+                    subscriber._publishers.discard(self)
+                    for topic in subscriber._handlers:
+                        self._refresh(topic)
+
+    def publish(self, message: Any, topic: str) -> None:
+        """Queue a snapshot of matching handlers. Raise asyncio.QueueFull on overload."""
+        _validate(topic)
+        with _routes:
+            handlers = self._topics.get(topic, ())
+        self._send(message, topic, handlers)

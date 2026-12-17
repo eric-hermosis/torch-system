@@ -1,17 +1,10 @@
-### Treat your models as Entities.
- 
-An ENTITY is an object defined by it's IDENTITY, and it's mutable nature distinguish them from VALUE OBJECTS. In the
-context of machine learning, neural networks are stateful objects that can mutate their internal state during training.
-This means that they must be treated as entities, and in order to assign an IDENTITY them, is necessary to identify their invariants.
+### Model configuration fingerprints
 
-Under a local context, we can state that, "neural networks of the same type and with the same hyperparameters are
-the same entity". Under this assumption, we can define a locally unique identifier for each entity, calculated from
-it's type and it's hyperparameters, this identifier is called a HASH, and it's the first step to define a global unique
-identifier for each entity in a machine learning system.
+Register a class before constructing instances. `getarguments` returns a copy of the explicitly supplied arguments. The default `gethash` includes the qualified class name, registered name and normalized arguments with defaults. It ignores keyword order and distinguishes nested registered classes. It does not include model weights or training state.
 
-In order to help with this task, the `torchsystem.registry` module provides a set of functions to register pytorch objects,
-so when they are initialized, the arguments that were passed to the constructor are stored as metadata to be used later
-to calculate their HASH. Aditional documentation can be found here: [https://mr-mapache.github.io/ml-registry/](https://mr-mapache.github.io/ml-registry/).
+The `v2-` format accepts primitive values, dictionaries, lists, tuples, sets, enums, paths, PyTorch devices and dtypes, and registered objects. Exclude runtime resources such as optimizer parameters. Repeating the same registration is safe. Changing the name or exclusions on an already registered class raises an error.
+
+For historical checkpoint names, call `gethash(obj, version=1)` using the original argument order and original set of explicit defaults. A legacy fingerprint alone cannot establish whether an optimizer can be restored.
 
 Example:
 ```python
@@ -47,10 +40,10 @@ model = MLP(784, 256, 10, dropout=0.5, activation=ReLU())
 criterion = CrossEntropyLoss()
 optimizer = Adam(model.parameters(), lr=0.001)
 
-print(gethash(model)) # af51a51a38f7ad81f9523360fafe7068
-print(getarguments(model)) # {'input_size': 784, 'hidden_size': 256, 'output_size': 10, 'dropout': 0.5, 'activation': 'ReLU'
-print(getarguments(criterion)) # {}
-print(getarguments(optimizer)) # {'lr': 0.001}
+print(gethash(model))
+print(getarguments(model))
+print(getarguments(criterion))
+print(getarguments(optimizer))
 ```
 
 ### Retrieve your models from the registry.
@@ -62,7 +55,7 @@ Example:
 ```python
 
 from torchsystem.registry import Registry
-from torchsystem.registry import getclass
+from torch.nn import GLU
 
 registry = Registry()
 registry.register(MLP)

@@ -1,4 +1,4 @@
-# Copyright 2024 Eric M. Cardozo (Eric Hermosis)
+# Copyright 2024 Eric Hermosis
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -13,12 +13,9 @@
 
 from collections.abc import Callable
 from copy import deepcopy
-from hashlib import md5
+from hashlib import md5, sha256
 from json import dumps
 from typing import Any, Optional, overload
-
-from torch.nn import Module
-from torch.serialization import add_safe_globals
 
 from torchsystem.registry import core
 
@@ -39,7 +36,7 @@ def getarguments(obj: object) -> dict[str, Any]:
     """
     if not hasattr(obj, "__model__arguments__"):
         raise AttributeError(f"The object {obj} was not registered")
-    return getattr(obj, "__model__arguments__")
+    return deepcopy(getattr(obj, "__model__arguments__"))
 
 
 def getname(obj: object) -> str:
@@ -59,46 +56,25 @@ def getname(obj: object) -> str:
         return obj.__class__.__name__
 
 
-def gethash(obj: object) -> str:
-    """
-    A function to get an unique deterministic hash of the object calculated from the name and the arguments
-    captured by the __init__ method of the object. If the object was not registered, an AttributeError will be
-    raised. The hash will be calculated using the md5 algorithm by default but can be setted manually using the
-    sethash function.
-
-    Args:
-        obj (object): The object to get the hash from.
-
-    Returns:
-        str: The hash of the object.
-
-    Raises:
-        AttributeError: If the object was not registered and does not have a hash setted.
-    """
-    if not hasattr(obj, "__model__arguments__") and not hasattr(obj, "__model__hash__"):
-        raise AttributeError(f"The object {obj} was not registered and does not have a hash")
-
+def gethash(obj: object, *, version: int = 2) -> str:
+    """Fingerprint a registered configuration. Use version=1 for legacy checkpoint paths."""
+    if version == 1:
+        legacy = getname(obj) + dumps(getarguments(obj))
+        return md5(legacy.encode(), usedforsecurity=False).hexdigest()
+    if version != 2:
+        raise ValueError(f"Unknown fingerprint version {version}")
     if hasattr(obj, "__model__hash__"):
         return getattr(obj, "__model__hash__")
-    else:
-        arguments = getarguments(obj)
-        return md5((getname(obj) + dumps(arguments)).encode()).hexdigest()
+    if not hasattr(obj, "__model_config__"):
+        raise AttributeError("No registered configuration available for this object")
+    payload = [core.qualified_name(type(obj)), getname(obj), getattr(obj, "__model_config__")]
+    encoded = dumps(payload, allow_nan=False, separators=(",", ":")).encode()
+    return "v2-" + sha256(encoded).hexdigest()
 
 
 def sethash(obj: object, hash: str | None = None) -> None:
-    """
-    A function to set the hash of the object. If the hash is not provided, it will be calculated using the
-    md5 algorithm from the name and the arguments captured by the __init__ method of the object by default.
-    If a hash is provided, it will be setted as the hash of the object.
-
-    Args:
-        obj (object): _description_
-        hash (str, optional): _description_. Defaults to None.
-    """
-    if not hash:
-        setattr(obj, "__model__hash__", gethash(obj))
-    else:
-        setattr(obj, "__model__hash__", hash)
+    """Set a custom identifier or cache the current configuration fingerprint."""
+    setattr(obj, "__model__hash__", hash or gethash(obj))
 
 
 def setname(obj: object, name: str | None = None) -> None:
@@ -252,7 +228,7 @@ class Registry[T]:
 
     Example:
         ```python
-        from mlregistry.registry import Registry
+        from torchsystem.registry import Registry
 
         registry = Registry()
 
@@ -313,29 +289,23 @@ class Registry[T]:
             type[T] | Callable: the registered class type.
         """
 
+        def wrapper(type_: type[T]) -> type[T]:
+            key = cls if isinstance(cls, str) else type_.__name__
+            if key in self.types and self.types[key] is not type_:
+                raise ValueError(f"Registry key {key!r} is already in use")
+            parameters = core.cls_signature(type_, excluded_args, excluded_kwargs)
+            core.cls_override_init(
+                type_, excluded_args, excluded_kwargs, cls if isinstance(cls, str) else None
+            )
+            self.types[key] = type_
+            self.signatures[key] = parameters
+            return type_
+
         if isinstance(cls, type):
-            self.types[cls.__name__] = cls
-            self.signatures[cls.__name__] = core.cls_signature(cls, excluded_args, excluded_kwargs)
-            core.cls_override_init(cls, excluded_args, excluded_kwargs)
-            if issubclass(cls, Module):
-                add_safe_globals([cls])
-            return cls
-
-        elif isinstance(cls, str):
-
-            def wrapper(type_: type):
-                self.types[cls] = type_
-                self.signatures[cls] = core.cls_signature(type_, excluded_args, excluded_kwargs)
-                core.cls_override_init(type_, excluded_args, excluded_kwargs, cls)
-
-                if issubclass(type_, Module):
-                    add_safe_globals([type_])
-
-                return type_
-
+            return wrapper(cls)
+        if isinstance(cls, str):
             return wrapper
-        else:
-            raise TypeError("The argument should be a class type or a string")
+        raise TypeError("The argument should be a class type or a string")
 
     def get(self, name: str) -> Optional[type[T]]:
         """

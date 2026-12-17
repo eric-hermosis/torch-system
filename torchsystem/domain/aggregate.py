@@ -1,4 +1,4 @@
-# Copyright 2025 Eric M. Cardozo (Eric Hermosis).
+# Copyright 2025 Eric Hermosis.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -41,7 +41,6 @@ class Aggregate(Module, ABC):
     Attributes:
         id (Any): The id of the AGGREGATE ROOT. It should be unique within the AGGREGATE boundary.
         phase (str): The phase of the AGGREGATE.
-        events (Events): The domain events of the AGGREGATE.
 
     Methods:
         onphase:
@@ -151,7 +150,7 @@ class Aggregate(Module, ABC):
         Checks whether the AGGREGATE ROOT has an assigned identity.
 
         Some domain operations require that the AGGREGATE ROOT has a valid identity
-        before executing (e.g., persisting the aggregate, emitting domain events).
+        before executing (e.g., persisting the aggregate).
         This method allows the domain logic to verify readiness safely.
 
         Returns:
@@ -171,8 +170,8 @@ class Aggregate(Module, ABC):
         the current state of the network, but also determines how the network should behave.
 
         During the training phase, the network stores the gradients of the weights and biases, and uses them
-        to update the weights and biases. During the evaluation phase, the network does not store the gradients
-        of the weights and biases, and does not update the weights and biases.
+        to update the weights and biases. Evaluation mode changes layer behavior. Use torch.inference_mode() separately
+        to disable gradient tracking.
 
         Returns:
             Literal['train', 'evaluation']: The current phase of the AGGREGATE.
