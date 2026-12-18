@@ -1,2 +1,0 @@
-# Install torchvision matching your PyTorch build for real datasets.
-torchvision
